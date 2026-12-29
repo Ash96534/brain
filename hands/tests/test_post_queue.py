@@ -11,6 +11,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -548,6 +549,105 @@ class PostQueueTest(unittest.TestCase):
         self.assertIn("python3 -I repo/home/tools/post-queue/run.py next", text)
         self.assertNotIn("bin/box post-queue", text)
         self.assertIn("voice-data-gate", text)
+
+    # ----- status verb tests -----
+
+    def test_status_missing_queue_reports_depth_zero(self):
+        code, data = self.run_tool("status", "--state-home", self.tmp.name, "--now", T0)
+        self.assertEqual(code, 0)
+        self.assertEqual(data["depth"], 0)
+        self.assertEqual(data["by_state"], {})
+        self.assertEqual(data["oldest_due_age_h"], 0)
+        self.assertIsNone(data["next"])
+        self.assertEqual(data["unresolved"], 0)
+        self.assertEqual(data["entries"], [])
+        self.assertEqual(data["queue_file"], "missing")
+
+    def test_status_reports_states_and_due_entries(self):
+        due = self.add("notes/due-one.md", now=T0)
+        waiting = self.add("notes/waiting-one.md", now=T0)
+        self.run_tool("refused", waiting["id"], "--reason", "cap", "--now", T1)
+        parked = self.add("notes/parked-one.md", now=T0)
+        for _ in range(3):
+            self.run_tool("refused", parked["id"], "--reason", "other", "--now", T0)
+        sent = self.add("notes/sent-one.md", now=T0)
+        self.run_tool("sent", sent["id"], "--now", T1)
+        expired = self.add("notes/expired-one.md", "5", expiry=T1, now=T0)
+        self.run_tool("next", "--now", T2)
+
+        code, data = self.run_tool("status", "--state-home", self.tmp.name, "--now", T2)
+        self.assertEqual(code, 0)
+        self.assertEqual(data["depth"], 2)  # due-one(queued) + waiting-one(waiting) = 2, not sent/expired/parked
+        # due: due-one(queued) + waiting-one(waiting after cap) = 2 due entries
+        # parked: 1, sent: 1, expired: 1
+        self.assertEqual(data["by_state"]["queued"], 1)  # due-one still queued
+        self.assertEqual(data["by_state"]["waiting"], 1)  # waiting-one
+        self.assertEqual(data["by_state"]["parked"], 1)
+        self.assertEqual(data["by_state"]["sent"], 1)
+        self.assertEqual(data["by_state"]["expired"], 1)
+        self.assertEqual(data["unresolved"], 2)  # neither ref has a file under state/home
+
+    def test_status_next_shows_what_next_would_pick(self):
+        low = self.add("notes/draft-low.md", "1")
+        high = self.add("notes/draft-high.md", "9")
+        code, data = self.run_tool("status", "--state-home", self.tmp.name, "--now", T1)
+        self.assertEqual(code, 0)
+        self.assertEqual(data["next"], "notes/draft-high.md")
+        self.assertEqual(data["depth"], 2)
+
+    def test_status_writes_work_file(self):
+        state_home = os.path.join(self.tmp.name, "state", "home")
+        self.add("notes/draft.md", now=T0)
+        code, _ = self.run_tool("status", "--state-home", state_home, "--now", T0)
+        self.assertEqual(code, 0)
+        status_path = os.path.join(state_home, "work", "post-queue-status.json")
+        self.assertTrue(os.path.exists(status_path))
+        with open(status_path, encoding="utf-8") as f:
+            written = json.load(f)
+        self.assertEqual(written["depth"], 1)
+        self.assertEqual(written["next"], "notes/draft.md")
+
+    def test_status_counts_resolved_references(self):
+        state_home = os.path.join(self.tmp.name, "state", "home")
+        os.makedirs(os.path.join(state_home, "notes"), exist_ok=True)
+        # Create a file that a ref points to
+        Path(os.path.join(state_home, "notes", "resolved.md")).write_text("x", encoding="utf-8")
+        self.add("notes/resolved.md", now=T0)
+        self.add("notes/unresolved.md", now=T0)
+        code, data = self.run_tool("status", "--state-home", state_home, "--now", T0)
+        self.assertEqual(code, 0)
+        self.assertEqual(data["unresolved"], 1)
+        resolved_entry = [e for e in data["entries"] if e["ref"] == "notes/resolved.md"][0]
+        unresolved_entry = [e for e in data["entries"] if e["ref"] == "notes/unresolved.md"][0]
+        self.assertTrue(resolved_entry["resolves"])
+        self.assertFalse(unresolved_entry["resolves"])
+
+    def test_status_ref_outside_state_home_does_not_resolve(self):
+        state_home = os.path.join(self.tmp.name, "state", "home")
+        os.makedirs(state_home, exist_ok=True)
+        # A ref that escapes state/home/
+        self.add("../secrets/key.md", now=T0)
+        code, data = self.run_tool("status", "--state-home", state_home, "--now", T0)
+        self.assertEqual(code, 0)
+        self.assertEqual(data["unresolved"], 1)
+        self.assertFalse(data["entries"][0]["resolves"])
+
+    def test_status_oldest_due_age(self):
+        self.add("notes/recent.md", ready="2026-12-03T05:00:00Z", now=T0)
+        self.add("notes/old.md", ready="2026-12-03T01:00:00Z", now=T0)
+        code, data = self.run_tool("status", "--state-home", self.tmp.name, "--now", T1)
+        self.assertEqual(code, 0)
+        # old.md ready at 01:00, T1 at 07:00 → 6 hours old
+        self.assertAlmostEqual(data["oldest_due_age_h"], 6.0, places=1)
+
+    def test_status_empty_queue_is_depth_zero(self):
+        Path(self.queue).write_text("", encoding="utf-8")
+        code, data = self.run_tool("status", "--state-home", self.tmp.name, "--now", T0)
+        self.assertEqual(code, 0)
+        self.assertEqual(data["depth"], 0)
+        self.assertEqual(data["entries"], [])
+        self.assertEqual(data["next"], None)
+
 
 
 if __name__ == "__main__":
