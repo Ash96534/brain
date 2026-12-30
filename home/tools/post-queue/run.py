@@ -547,16 +547,19 @@ def _ref_resolves(ref, state_home):
     """Check if a queue entry's reference resolves under state/home.
 
     A reference resolves when a file exists at that path under state/home.
-    References that point outside state/home/ never resolve.
+    References that point outside state/home/ never resolve. Symlinks are
+    resolved before the containment check so an escaping symlink reports
+    resolves: false.
     """
     if not ref:
         return False
-    state_home_abs = os.path.abspath(state_home)
-    ref_abs = os.path.abspath(os.path.join(state_home_abs, ref))
-    if not (ref_abs == state_home_abs or ref_abs.startswith(state_home_abs + os.sep)):
+    state_home_real = os.path.realpath(state_home)
+    ref_abs = os.path.join(state_home_real, ref)
+    ref_real = os.path.realpath(ref_abs)
+    if not (ref_real == state_home_real or ref_real.startswith(state_home_real + os.sep)):
         return False
     try:
-        return os.path.isfile(ref_abs)
+        return os.path.isfile(ref_real)
     except (OSError, ValueError):
         return False
 
@@ -565,12 +568,34 @@ def cmd_status(flags, pos, at):
     if len(pos) > 0:
         return fail("usage: status [--queue <path>] [--state-home <path>] [--now <time>]")
     path = flags.get("queue") or os.environ.get("POST_QUEUE_FILE") or default_queue_path()
-    state_home = flags.get("state-home") or os.environ.get("TEENY_STATE_HOME") or "state/home"
+    state_home = flags.get("state-home") or os.environ.get("TEENY_STATE_HOME")
+    if not state_home:
+        cli = os.environ.get("TEENY_CLI")
+        if cli:
+            state_home = os.path.normpath(os.path.join(os.path.dirname(cli), ".."))
+        else:
+            state_home = "state/home"
 
     entries = load_queue(path)
+
+    # Status-specific validation: reject rows missing required fields or with
+    # invalid timestamps before mutating state or writing a report.
+    for e in entries:
+        if not e.get("ref") or not e.get("added"):
+            print(f"post-queue: queue row missing ref or added field: {e!r}", file=sys.stderr)
+            return 2
+        if parse_time(e.get("added")) is None:
+            print(f"post-queue: invalid added timestamp in queue row: {e!r}", file=sys.stderr)
+            return 2
+        expires = e.get("expires")
+        if expires is not None and parse_time(expires) is None:
+            print(f"post-queue: invalid expires timestamp in queue row: {e!r}", file=sys.stderr)
+            return 2
+
     expired_changed = close_expired(entries, at)
 
     by_state = {}
+    by_state["due"] = 0
     due_entries = []
     unresolved_count = 0
 
@@ -579,6 +604,7 @@ def cmd_status(flags, pos, at):
         by_state[status] = by_state.get(status, 0) + 1
 
         if is_due(e, at):
+            by_state["due"] += 1
             due_entries.append(e)
             if not _ref_resolves(e.get("ref", ""), state_home):
                 unresolved_count += 1
@@ -625,11 +651,11 @@ def cmd_status(flags, pos, at):
         result["queue_file"] = "missing"
 
     status_path = os.path.join(state_home, "work", "post-queue-status.json")
+    tmp = f"{status_path}.{os.getpid()}.tmp"
     try:
         parent = os.path.dirname(status_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        tmp = f"{status_path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(result, f, sort_keys=True, indent=2)
             f.write("\n")

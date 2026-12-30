@@ -899,8 +899,13 @@ does). `bin/box post-queue status` prints one JSON object and writes it to
 A daily cron job (`jobs.post-queue-status`, 09:40 UTC in
 `brain/cron.toml`) runs it so the mind and audits can read the report.
 
-Exit codes: 0 on report, 2 when the queue file is unreadable, 3 when the
-work file cannot be written. A missing queue file reports depth 0 with
+The report is written before the queue is re-saved after `close_expired`,
+so if the queue save fails, the report reflects entries the queue still
+lists as active until the next run closes them again.
+
+Exit codes: 0 on report, 2 when the queue file is unreadable or a queue row
+is missing its ref/added field or has an invalid timestamp, 3 when the work
+file cannot be written. A missing queue file reports depth 0 with
 `queue_file: "missing"` and exits 0.
 
 What this does not do: the hands stay as they are. A hand that posts, mails,
