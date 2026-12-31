@@ -556,7 +556,7 @@ class PostQueueTest(unittest.TestCase):
         code, data = self.run_tool("status", "--state-home", self.tmp.name, "--now", T0)
         self.assertEqual(code, 0)
         self.assertEqual(data["depth"], 0)
-        self.assertEqual(data["by_state"], {})
+        self.assertEqual(data["by_state"], {"due": 0})
         self.assertEqual(data["oldest_due_age_h"], 0)
         self.assertIsNone(data["next"])
         self.assertEqual(data["unresolved"], 0)
@@ -676,6 +676,19 @@ class PostQueueTest(unittest.TestCase):
         code, _ = self.run_tool("status", "--state-home", state_home, "--now", T0)
         self.assertEqual(code, 2)
 
+    def test_status_nul_in_ref_exits_2_and_keeps_work_file(self):
+        state_home = os.path.join(self.tmp.name, "state", "home")
+        work_dir = os.path.join(state_home, "work")
+        os.makedirs(work_dir, exist_ok=True)
+        status_path = os.path.join(work_dir, "post-queue-status.json")
+        with open(status_path, "w", encoding="utf-8") as f:
+            f.write('{"kept": true}')
+        row = {"id": "a1", "ref": "notes/a\x00.md", "status": "queued", "added": T0}
+        Path(self.queue).write_text(json.dumps(row) + "\n", encoding="utf-8")
+        code, _ = self.run_tool("status", "--state-home", state_home, "--now", T0)
+        self.assertEqual(code, 2)
+        self.assertEqual(Path(status_path).read_text(encoding="utf-8"), '{"kept": true}')
+
     def test_status_ref_outside_state_home_does_not_resolve(self):
         state_home = os.path.join(self.tmp.name, "state", "home")
         os.makedirs(state_home, exist_ok=True)
@@ -690,6 +703,7 @@ class PostQueueTest(unittest.TestCase):
         state_home = os.path.join(self.tmp.name, "state", "home")
         # Make state_home/work a regular file so os.makedirs fails
         work_path = os.path.join(state_home, "work")
+        Path(state_home).mkdir(parents=True, exist_ok=True)
         Path(work_path).write_text("not a directory", encoding="utf-8")
         self.add("notes/draft.md", now=T0)
         code, data = self.run_tool("status", "--state-home", state_home, "--now", T0)

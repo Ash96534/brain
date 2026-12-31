@@ -584,6 +584,9 @@ def cmd_status(flags, pos, at):
         if not e.get("ref") or not e.get("added"):
             print(f"post-queue: queue row missing ref or added field: {e!r}", file=sys.stderr)
             return 2
+        if "\x00" in str(e.get("ref")):
+            print(f"post-queue: queue row has a NUL in its ref: {e!r}", file=sys.stderr)
+            return 2
         if parse_time(e.get("added")) is None:
             print(f"post-queue: invalid added timestamp in queue row: {e!r}", file=sys.stderr)
             return 2
